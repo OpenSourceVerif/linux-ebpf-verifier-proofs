@@ -43,6 +43,26 @@ Use the following command to remove generated Coq, OCaml, and Dune artifacts fro
 make clean
 ```
 
+## Tracking Linux tnum changes
+
+Run the upstream comparison with Python 3 and network access.
+
+```shell
+python3 scripts/check-tnum-upstream.py
+```
+
+The report compares the Linux `master` versions of `kernel/bpf/tnum.c`
+and `include/linux/tnum.h` with the pinned monitoring baseline. It
+lists changed files, added and removed Linux symbols, and differences
+between the Linux symbols and the definitions in `tnum/tnum.v`. Symbol
+matching is a review aid based on names.
+
+The **Track Linux tnum** workflow runs on Mondays at 01:17 UTC and supports
+manual runs. Read the report in the Actions job summary. The job fails
+when either Linux file changes, including changes that keep the same
+symbol names. After reviewing the changes, update `LINUX_BASELINE` in
+the script to the Linux commit used for the review.
+
 ## Semantics Validation
 
 The top-level Makefile forwards the validation targets to the semantics
