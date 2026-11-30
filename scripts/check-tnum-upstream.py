@@ -87,8 +87,8 @@ def report(baseline, head, previous, current, rocq):
     changed_files = [path for path in LINUX_FILES if previous[path] != current[path]]
     old_symbols = linux_symbols(previous)
     new_symbols = linux_symbols(current)
-    if not old_symbols or not new_symbols or not rocq:
-        raise ValueError("Could not find tnum declarations in Linux or Rocq")
+    if not old_symbols or not new_symbols:
+        raise ValueError("Could not find tnum declarations in the Linux sources")
     mapped = {name: LINUX_TO_ROCQ.get(name, name) for name in new_symbols}
     linux_only = {name for name, counterpart in mapped.items() if counterpart not in rocq}
     rocq_only = rocq.difference(mapped.values())
@@ -112,24 +112,26 @@ def report(baseline, head, previous, current, rocq):
         print("Linux tnum source files match the baseline.")
     print()
     print("Symbol matching checks names only, with a mapping for the three byte-swap widths.")
-    return bool(changed_files)
+    return bool(changed_files), bool(linux_only)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fail-on-drift", action="store_true",
                         help="exit with status 1 when either Linux source file changed")
+    parser.add_argument("--fail-on-missing", action="store_true",
+                        help="exit with status 1 when a Linux symbol has no Rocq definition")
     args = parser.parse_args()
     try:
         head = linux_head()
         current = linux_sources(head)
         previous = current if head == LINUX_BASELINE else linux_sources(LINUX_BASELINE)
         rocq = rocq_symbols(ROCQ_MODEL.read_text(encoding="utf-8"))
-        drift = report(LINUX_BASELINE, head, previous, current, rocq)
+        drift, missing = report(LINUX_BASELINE, head, previous, current, rocq)
     except (OSError, ValueError) as error:
         print(f"tnum upstream check failed: {error}", file=sys.stderr)
         return 2
-    return int(args.fail_on_drift and drift)
+    return int((args.fail_on_drift and drift) or (args.fail_on_missing and missing))
 
 
 if __name__ == "__main__":

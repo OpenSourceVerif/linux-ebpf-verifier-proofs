@@ -19,4 +19,5 @@ jobs:
       - name: Compare Linux and Rocq tnum
         run: |
           set -o pipefail
-          python3 scripts/check-tnum-upstream.py --fail-on-drift | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/check-tnum-upstream.py --fail-on-drift --fail-on-missing \
+            | tee -a "$GITHUB_STEP_SUMMARY"

@@ -59,9 +59,10 @@ matching is a review aid based on names.
 
 The **Track Linux tnum** workflow runs on Mondays at 01:17 UTC and supports
 manual runs. Read the report in the Actions job summary. The job fails
-when either Linux file changes, including changes that keep the same
-symbol names. After reviewing the changes, update `LINUX_BASELINE` in
-the script to the Linux commit used for the review.
+if either Linux file changes or if a Linux `tnum_*` declaration or definition
+has no matching definition in `tnum/tnum.v`. Missing definitions fail the job
+even when both Linux files match the baseline. After reviewing upstream
+changes, update `LINUX_BASELINE` in the script to the commit used for the review.
 
 ## Semantics Validation
 
