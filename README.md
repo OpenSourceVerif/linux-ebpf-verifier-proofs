@@ -52,17 +52,22 @@ python3 scripts/check-tnum-upstream.py
 ```
 
 The report compares the Linux `master` versions of `kernel/bpf/tnum.c`
-and `include/linux/tnum.h` with the pinned monitoring baseline. It
-lists changed files, added and removed Linux symbols, and differences
-between the Linux symbols and the definitions in `tnum/tnum.v`. Symbol
-matching is a review aid based on names.
+and `include/linux/tnum.h` with the pinned monitoring baseline. It also
+tracks `tnum_*` functions in `kernel/bpf/log.c`, where `tnum_strn` is
+implemented. For functions present in both versions, it reports changes
+to signatures and bodies after ignoring comments and formatting.
+Linux-to-Rocq coverage compares symbol names against `tnum/tnum.v`.
+
+To replay an upstream change locally, pass full Linux commit SHAs as
+`--baseline` and `--head`.
 
 The **Track Linux tnum** workflow runs on Mondays at 01:17 UTC and supports
-manual runs. Read the report in the Actions job summary. The job fails
-if either Linux file changes or if a Linux `tnum_*` declaration or definition
-has no matching definition in `tnum/tnum.v`. Missing definitions fail the job
-even when both Linux files match the baseline. After reviewing upstream
-changes, update `LINUX_BASELINE` in the script to the commit used for the review.
+manual runs. It also runs when a push to `main` changes a Rocq file under
+`tnum/`. Read the report in the Actions job summary. The job fails
+if either tnum source file changes, a tracked function in `log.c` changes,
+or a Linux `tnum_*` symbol has no matching definition in `tnum/tnum.v`.
+After reviewing upstream changes, update `LINUX_BASELINE` in the script
+to the commit used for the review.
 
 ## Semantics Validation
 
