@@ -1,4 +1,6 @@
 From Coq Require Import List ZArith Lia Bool Btauto.
+From Coq Require Import NArith.
+From Coq Require Strings.Ascii Strings.String.
 From compcert Require Import Integers Values.
 From bpf.semantics Require Import ebpfSyntax ebpfBinSem.
 
@@ -6707,4 +6709,174 @@ Proof.
                rewrite Hi, Hj in Hm2.
                rewrite !Int64.eq_true in Hm2.
                simpl in Hm2; discriminate.
+Qed.
+
+(** On well-formed tnums, the common known bits agree exactly when the
+    sets of represented values have a common member. *)
+Theorem tnum_overlap_correct : forall a b,
+  wf_tnum a -> wf_tnum b ->
+  tnum_overlap a b = true <-> exists x, mem_tnum x a /\ mem_tnum x b.
+Proof.
+  intros a b Ha Hb. unfold tnum_overlap.
+  split.
+  - intros H. apply Int64.same_if_eq in H.
+    exists (Int64.or (fst a) (fst b)).
+    split; unfold mem_tnum; apply Int64.same_bits_eq; intros i Hi;
+      pose proof (f_equal (fun x => Int64.testbit x i) H) as Hagree;
+      pose proof (f_equal (fun x => Int64.testbit x i) Ha) as Hwa;
+      pose proof (f_equal (fun x => Int64.testbit x i) Hb) as Hwb;
+      cbn beta in Hagree, Hwa, Hwb;
+      rewrite !Int64.bits_and, !Int64.bits_not in Hagree by lia;
+      rewrite Int64.bits_and, Int64.bits_zero in Hwa, Hwb by lia;
+      rewrite Int64.bits_and, Int64.bits_or, Int64.bits_not by lia;
+      destruct (Int64.testbit (fst a) i), (Int64.testbit (snd a) i),
+               (Int64.testbit (fst b) i), (Int64.testbit (snd b) i);
+      simpl in *; congruence.
+  - intros (x & Hxa & Hxb).
+    assert (H : Int64.and (fst a) (Int64.and (Int64.not (snd a)) (Int64.not (snd b))) =
+                Int64.and (fst b) (Int64.and (Int64.not (snd a)) (Int64.not (snd b)))).
+    { apply Int64.same_bits_eq. intros i Hi.
+      pose proof (mem_tnum_bit x a i Hxa Hi) as Hba.
+      pose proof (mem_tnum_bit x b i Hxb Hi) as Hbb.
+      rewrite !Int64.bits_and, !Int64.bits_not by lia.
+      rewrite <- Hba, <- Hbb.
+      btauto. }
+    rewrite H. apply Int64.eq_true.
+Qed.
+
+(** Alignment is exact: every member has the reported low zero bits,
+    and if the count is below 64, a member sets the next bit. *)
+Theorem tnum_alignment_correct : forall a,
+  wf_tnum a ->
+  let k := Int.unsigned (tnum_alignment a) in
+  0 <= k <= Int64.zwordsize /\
+  (forall x i, mem_tnum x a -> 0 <= i < k -> Int64.testbit x i = false) /\
+  (k < Int64.zwordsize -> exists x, mem_tnum x a /\ Int64.testbit x k = true).
+Proof.
+  intros [v m] Hwf. cbn zeta. unfold tnum_alignment. cbn [fst snd].
+  set (max := Int64.or v m).
+  set (u := Int64.unsigned max).
+  assert (Hmember : mem_tnum max (v,m)).
+  { subst max. rewrite <- (Int64.and_idem m) at 1.
+    apply tnum_member_from_submask. exact Hwf. }
+  assert (Hlower : forall x i, mem_tnum x (v,m) -> 0 <= i < Int64.zwordsize ->
+    Int64.testbit max i = false -> Int64.testbit x i = false).
+  { intros x i Hx Hi Hzero.
+    subst max. rewrite Int64.bits_or in Hzero by lia.
+    apply orb_false_iff in Hzero as [Hv Hm].
+    pose proof (mem_tnum_bit x (v,m) i Hx Hi) as Hbit.
+    cbn [fst snd] in Hbit. rewrite Hv, Hm in Hbit.
+    now rewrite andb_true_r in Hbit. }
+  destruct (Z.eqb u 0) eqn:Hu.
+  - apply Z.eqb_eq in Hu. change (Int.unsigned (Int.repr 64)) with 64.
+    change Int64.zwordsize with 64. repeat split; try lia.
+    intros x i Hx Hi. apply Hlower; try assumption.
+    change (Z.testbit u i = false). rewrite Hu, Z.testbit_0_l. reflexivity.
+  - apply Z.eqb_neq in Hu.
+    pose proof (Int64.unsigned_range max) as Hrange.
+    change (0 <= u < 2 ^ 64) in Hrange.
+    assert (Hpos : 0 < u) by lia.
+    destruct (Z_lsb_is_pow2 u Hpos) as (_ & k & Hk & Hlsb).
+    pose proof (Z_lsb_range u 64 ltac:(lia)) as Hlsb_range.
+    assert (Hk64 : k < 64).
+    { destruct (Z_lt_ge_dec k 64); [assumption |].
+      assert (2 ^ 64 <= 2 ^ k) by (apply Z.pow_le_mono_r; lia).
+      lia. }
+    rewrite <- Hlsb, Z.log2_pow2 by lia.
+    rewrite Int.unsigned_repr by (change Int.max_unsigned with 4294967295; lia).
+    split; [change Int64.zwordsize with 64; lia |]. split.
+    + intros x i Hx Hi. apply Hlower; try assumption.
+      * change Int64.zwordsize with 64. lia.
+      * change (Z.testbit u i = false).
+        apply Z_testbit_lt_lsb; [lia |].
+        rewrite <- Hlsb.
+        replace (2 ^ k - 1) with (Z.ones k) by (rewrite Z.ones_equiv; lia).
+        apply Z.ones_spec_low. lia.
+    + intros _. exists max. split; [exact Hmember |].
+      change (Z.testbit u k = true).
+      assert (Hbit : Z.testbit (Z.land u (-u)) k = true).
+      { rewrite <- Hlsb. now apply Z.pow2_bits_true. }
+      rewrite Z.land_spec in Hbit. now apply andb_true_iff in Hbit as [].
+Qed.
+
+(** Specification of the pure buffer interface used by the formatters. *)
+Definition tnum_format_result (size: N) (text: String.string)
+    (result: String.string * nat) : Prop :=
+  snd result = String.length text /\
+  match size with
+  | N0 => fst result = String.EmptyString
+  | Npos _ =>
+      exists prefix suffix,
+        String.append prefix suffix = text /\
+        String.length prefix =
+          Nat.min (Nat.pred (N.to_nat size)) (String.length text) /\
+        fst result = String.append prefix (String.String Ascii.zero String.EmptyString)
+  end.
+
+Local Lemma tnum_string_prefix : forall count text,
+  (count <= String.length text)%nat ->
+  exists suffix,
+    String.append (String.substring 0 count text) suffix = text /\
+    String.length (String.substring 0 count text) = count.
+Proof.
+  induction count as [|count IH]; intros text Hlen.
+  - exists text. destruct text; split; reflexivity.
+  - destruct text as [|c text]; simpl in Hlen; [lia |].
+    destruct (IH text ltac:(lia)) as (suffix & Htext & Hcount).
+    exists suffix. simpl. rewrite Htext, Hcount. auto.
+Qed.
+
+Local Lemma tnum_format_buffer_correct : forall size text,
+  tnum_format_result size text (tnum_format_buffer size text).
+Proof.
+  intros [|size] text; unfold tnum_format_result, tnum_format_buffer;
+    cbn [fst snd]; split; [reflexivity | reflexivity | reflexivity |].
+  set (count := N.to_nat (N.min (N.pred (Npos size)) (N.of_nat (String.length text)))).
+  assert (Hcount : count = Nat.min (Nat.pred (N.to_nat (Npos size))) (String.length text)).
+  { subst count. now rewrite N2Nat.inj_min, N2Nat.inj_pred, Nat2N.id. }
+  destruct (tnum_string_prefix count text ltac:(rewrite Hcount; apply Nat.le_min_r))
+    as (suffix & Htext & Hlen).
+  exists (String.substring 0 count text), suffix. rewrite Hlen. auto.
+Qed.
+
+Import Ascii.
+
+Theorem tnum_sbin_bits_correct : forall a width,
+  String.length (tnum_sbin_bits a width) = width /\
+  (forall i, (i < width)%nat ->
+    let bit := Z.of_nat (width - S i) in
+    String.get i (tnum_sbin_bits a width) =
+      Some (if Int64.testbit (snd a) bit then "x"%char
+            else if Int64.testbit (fst a) bit then "1"%char else "0"%char)).
+Proof.
+  intros a width; induction width as [|width [Hlen Hget]].
+  - split; [reflexivity | lia].
+  - split.
+    + simpl. now rewrite Hlen.
+    + intros [|i] Hi.
+      * replace (S width - S 0)%nat with width by lia. reflexivity.
+      * replace (S width - S (S i))%nat with (width - S i)%nat by lia.
+        apply Hget. lia.
+Qed.
+
+Theorem tnum_sbin_correct : forall size a,
+  tnum_format_result size (tnum_sbin_bits a 64) (tnum_sbin size a) /\
+  snd (tnum_sbin size a) = 64%nat.
+Proof.
+  intros size a.
+  pose proof (tnum_format_buffer_correct size (tnum_sbin_bits a 64)) as Hformat.
+  split; [exact Hformat |].
+  destruct Hformat as [Hlen _]. unfold tnum_sbin. rewrite Hlen.
+  apply tnum_sbin_bits_correct.
+Qed.
+
+Theorem tnum_strn_buffer_correct : forall size a,
+  if N.leb size (Z.to_N Int.max_signed) then
+    tnum_format_result size (tnum_strn_text a) (tnum_strn size a)
+  else tnum_strn size a = (String.EmptyString, O).
+Proof.
+  intros size a. unfold tnum_strn.
+  destruct (N.leb size (Z.to_N Int.max_signed)).
+  - apply tnum_format_buffer_correct.
+  - reflexivity.
 Qed.
