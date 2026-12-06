@@ -48,11 +48,25 @@ Definition tnum_range (min max: u64): tnum :=
       let delta := Int64.sub (Int64.shl Int64.one bits) Int64.one in
         (Int64.and min (Int64.not delta), delta).
 
-(** [tnum_step t z] returns the smallest member of [t] that is strictly
-    greater than [z].  As in the C implementation, inputs outside the open
-    interval between the smallest and largest members are clamped to the
-    corresponding endpoint. *)
+(* Increment within the submasks of [mask], filling gaps for the carry. *)
+Definition tnum_step_inc (d mask: u64): u64 :=
+  let nonmask := Int64.not mask in
+  let bits := Int64.size (Int64.and d nonmask) in
+  let carry_mask := Int64.repr (Z.ones bits) in
+  let filled := Int64.or (Int64.or d carry_mask) nonmask in
+  Int64.and (Int64.add filled Int64.one) mask.
+
+(** For a well-formed [t], return its least member strictly above [z].
+    Return the maximum member when [z] is at or above it. *)
 Definition tnum_step (t: tnum) (z: u64): u64 :=
+  let (value, mask) := t in
+  let tmax := Int64.or value mask in
+  if negb (Int64.ltu z tmax) then tmax
+  else if Int64.ltu z value then value
+  else Int64.or value (tnum_step_inc (Int64.sub z value) mask).
+
+(* The earlier implementation and its proof remain available. *)
+Definition tnum_step_legacy (t: tnum) (z: u64): u64 :=
   let tvalue := fst t in
   let tmask := snd t in
   let tmax := Int64.or tvalue tmask in
