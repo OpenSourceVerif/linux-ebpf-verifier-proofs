@@ -1,4 +1,6 @@
 From Coq Require Import List ZArith Bool.
+From Coq Require Import Strings.Ascii Strings.String.
+From Coq Require Import Numbers.DecimalString Numbers.HexadecimalString.
 From compcert.lib Require Import Integers.
 Import ListNotations.
 From bpf.semantics Require Import ebpfSyntax ebpfBinSem.
@@ -48,41 +50,22 @@ Definition tnum_range (min max: u64): tnum :=
       let delta := Int64.sub (Int64.shl Int64.one bits) Int64.one in
         (Int64.and min (Int64.not delta), delta).
 
-(** [tnum_step t z] returns the smallest member of [t] that is strictly
-    greater than [z].  As in the C implementation, inputs outside the open
-    interval between the smallest and largest members are clamped to the
-    corresponding endpoint. *)
+(* Increment within the submasks of [mask], filling gaps for the carry. *)
+Definition tnum_step_inc (d mask: u64): u64 :=
+  let nonmask := Int64.not mask in
+  let bits := Int64.size (Int64.and d nonmask) in
+  let carry_mask := Int64.repr (Z.ones bits) in
+  let filled := Int64.or (Int64.or d carry_mask) nonmask in
+  Int64.and (Int64.add filled Int64.one) mask.
+
+(** For a well-formed [t], return its least member strictly above [z].
+    Return the maximum member when [z] is at or above it. *)
 Definition tnum_step (t: tnum) (z: u64): u64 :=
-  let tvalue := fst t in
-  let tmask := snd t in
-  let tmax := Int64.or tvalue tmask in
-  (* [z >= tmax] *)
-  if negb (Int64.ltu z tmax) then
-    tmax
-  (* [z < t.value] *)
-  else if Int64.ltu z tvalue then
-    tvalue
-  else
-    (* Keep [t]'s known bits and match its unknown bits to [z]. *)
-    let j := Int64.or tvalue (Int64.and z tmask) in
-    if Int64.ltu z j then
-      let p := Int64.and (Int64.and (Int64.not z) tvalue)
-                         (Int64.not tmask) in
-      let k := Int64.repr (Int64.size p) in
-      let q := Int64.shl Int64.mone k in
-      let r := Int64.and q z in
-      let s := Int64.and (Int64.not q) tvalue in
-        Int64.or r s
-    else
-      let p := Int64.and (Int64.and z (Int64.not tvalue))
-                         (Int64.not tmask) in
-      let k := Int64.repr (Int64.size p) in
-      let q := Int64.shl Int64.mone k in
-      let r := Int64.and (Int64.and q tmask) z in
-      let s := Int64.and q (Int64.not tmask) in
-      let v := Int64.or r s in
-      let u := Int64.add v (Int64.shl Int64.one k) in
-        Int64.or (Int64.and u tmask) tvalue.
+  let (value, mask) := t in
+  let tmax := Int64.or value mask in
+  if negb (Int64.ltu z tmax) then tmax
+  else if Int64.ltu z value then value
+  else Int64.or value (tnum_step_inc (Int64.sub z value) mask).
 
 Definition tnum_lshift (a: tnum) (shift: int64): tnum :=
   (Int64.shl (fst a) shift, Int64.shl (snd a) shift).
@@ -444,6 +427,10 @@ Definition tnum_smod (a b: tnum): tnum :=
   else
     tnum_smod_high_bits a (mod_get_low_bits a b).
 
+Definition tnum_overlap (a b: tnum): bool :=
+  let known := Int64.and (Int64.not (snd a)) (Int64.not (snd b)) in
+  Int64.eq (Int64.and (fst a) known) (Int64.and (fst b) known).
+
 Definition tnum_intersect (a b: tnum): tnum :=
   let v   := Int64.or (fst a) (fst b) in 
   let mu  := Int64.and (snd a) (snd b) in
@@ -473,6 +460,12 @@ Definition tnum_is_aligned (a: tnum) (size: u64): bool :=
   else
     Int64.eq (Int64.and (Int64.or (fst a) (snd a)) (Int64.sub size Int64.one)) Int64.zero.
 
+Definition tnum_alignment (a: tnum): u32 :=
+  let v := Int64.unsigned (Int64.or (fst a) (snd a)) in
+  if Z.eqb v 0 then Int.repr 64
+  (* Isolate the least set bit before converting it to a bit index. *)
+  else Int.repr (Z.log2 (Z.land v (Z.opp v))).
+
 Definition tnum_in (a b: tnum): bool :=
   if negb (Int64.eq (Int64.and (snd b) (Int64.not (snd a))) Int64.zero) then
     false
@@ -480,9 +473,58 @@ Definition tnum_in (a b: tnum): bool :=
     let v := Int64.and (fst b) (Int64.not (snd a)) in
       Int64.eq (fst a) v.
 
-(**r Unused:
-int tnum_sbin(char *str, size_t size, struct tnum a)
-  *)
+(* A formatter returns the bytes written, including the terminating NUL
+   when there is space, and the full text length excluding the NUL. *)
+Definition tnum_format_buffer (size: N) (text: string): string * nat :=
+  let len := String.length text in
+  match size with
+  | N0 => (EmptyString, len)
+  | Npos _ =>
+      let count := N.to_nat (N.min (N.pred size) (N.of_nat len)) in
+      (String.append (String.substring 0 count text) (String Ascii.zero EmptyString),
+       len)
+  end.
+
+Fixpoint tnum_sbin_bits (a: tnum) (width: nat): string :=
+  match width with
+  | O => EmptyString
+  | S bit =>
+      let i := Z.of_nat bit in
+      let digit :=
+        if Int64.testbit (snd a) i then "x"%char
+        else if Int64.testbit (fst a) i then "1"%char
+        else "0"%char in
+      String digit (tnum_sbin_bits a bit)
+  end.
+
+(* Size zero follows the header's no-write convention. The C body
+   requires a positive size to avoid underflow in [size - 1]. *)
+Definition tnum_sbin (size: N) (a: tnum): string * nat :=
+  tnum_format_buffer size (tnum_sbin_bits a 64).
+
+Definition tnum_format_hex (value: Z): string :=
+  ("0x" ++ HexadecimalString.NilZero.string_of_uint
+    (N.to_hex_uint (Z.to_N value)))%string.
+
+Definition tnum_strn_text (a: tnum): string :=
+  let value := Int64.unsigned (fst a) in
+  if tnum_is_const a then
+    if Z.leb value 65535 then
+      DecimalString.NilZero.string_of_int (Z.to_int value)
+    else
+      let signed := Int64.signed (fst a) in
+      if (Z.leb (-32768) signed && Z.leb signed 32767)%bool then
+        DecimalString.NilZero.string_of_int (Z.to_int signed)
+      else tnum_format_hex value
+  else
+    ("(" ++ tnum_format_hex value ++ "; " ++
+      tnum_format_hex (Int64.unsigned (snd a)) ++ ")")%string.
+
+Definition tnum_strn (size: N) (a: tnum): string * nat :=
+  (* Linux vsnprintf returns zero for sizes above INT_MAX. *)
+  if N.leb size (Z.to_N Int.max_signed) then
+    tnum_format_buffer size (tnum_strn_text a)
+  else (EmptyString, O).
 
 Definition tnum_subreg (a: tnum): tnum := tnum_cast a (Byte.repr 4).
 
