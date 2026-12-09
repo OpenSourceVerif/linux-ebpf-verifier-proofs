@@ -67,39 +67,6 @@ Definition tnum_step (t: tnum) (z: u64): u64 :=
   else if Int64.ltu z value then value
   else Int64.or value (tnum_step_inc (Int64.sub z value) mask).
 
-(* The earlier implementation and its proof remain available. *)
-Definition tnum_step_legacy (t: tnum) (z: u64): u64 :=
-  let tvalue := fst t in
-  let tmask := snd t in
-  let tmax := Int64.or tvalue tmask in
-  (* [z >= tmax] *)
-  if negb (Int64.ltu z tmax) then
-    tmax
-  (* [z < t.value] *)
-  else if Int64.ltu z tvalue then
-    tvalue
-  else
-    (* Keep [t]'s known bits and match its unknown bits to [z]. *)
-    let j := Int64.or tvalue (Int64.and z tmask) in
-    if Int64.ltu z j then
-      let p := Int64.and (Int64.and (Int64.not z) tvalue)
-                         (Int64.not tmask) in
-      let k := Int64.repr (Int64.size p) in
-      let q := Int64.shl Int64.mone k in
-      let r := Int64.and q z in
-      let s := Int64.and (Int64.not q) tvalue in
-        Int64.or r s
-    else
-      let p := Int64.and (Int64.and z (Int64.not tvalue))
-                         (Int64.not tmask) in
-      let k := Int64.repr (Int64.size p) in
-      let q := Int64.shl Int64.mone k in
-      let r := Int64.and (Int64.and q tmask) z in
-      let s := Int64.and q (Int64.not tmask) in
-      let v := Int64.or r s in
-      let u := Int64.add v (Int64.shl Int64.one k) in
-        Int64.or (Int64.and u tmask) tvalue.
-
 Definition tnum_lshift (a: tnum) (shift: int64): tnum :=
   (Int64.shl (fst a) shift, Int64.shl (snd a) shift).
 Definition tnum_rshift (a: tnum) (shift: int64): tnum :=
