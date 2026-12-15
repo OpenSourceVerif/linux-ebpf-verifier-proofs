@@ -1,4 +1,6 @@
 From Coq Require Import List ZArith Lia Bool Btauto.
+From Coq Require Import NArith.
+From Coq Require Strings.Ascii Strings.String.
 From compcert Require Import Integers Values.
 From bpf.semantics Require Import ebpfSyntax ebpfBinSem.
 
@@ -35,8 +37,7 @@ Qed.
 Open Scope Z_scope.
 
 (** If [x < y], all bits at and above the most significant [0 -> 1]
-    difference between [x] and [y] agree.  This is the bit-order fact used by
-    the [j > z] branch of [tnum_step]. *)
+    difference between [x] and [y] agree. *)
 Lemma Int64_ltu_high_bits_eq : forall x y i,
   Int64.ltu x y = true ->
   Int64.size (Int64.and y (Int64.not x)) <= i < Int64.zwordsize ->
@@ -153,282 +154,6 @@ Proof.
           destruct (Int64.testbit y i); reflexivity. }
       pose proof (Int64_ltu_high_bits_eq y x k Hlt_yx) as Hequal.
       specialize (Hequal ltac:(lia)). congruence.
-Qed.
-
-Lemma Int64_shl_mone_repr_bits : forall k i,
-  0 <= k <= Int64.zwordsize ->
-  0 <= i < Int64.zwordsize ->
-  Int64.testbit (Int64.shl Int64.mone (Int64.repr k)) i =
-    if Coqlib.zlt i k then false else true.
-Proof.
-  intros k i Hk Hi.
-  rewrite Int64.bits_shl by lia.
-  assert (Hrepr : Int64.unsigned (Int64.repr k) = k).
-  { apply Int64.unsigned_repr. split; [lia |].
-    change Int64.zwordsize with 64 in Hk.
-    change Int64.max_unsigned with 18446744073709551615. lia. }
-  rewrite Hrepr.
-  destruct (Coqlib.zlt i k); [reflexivity |].
-  apply Int64.bits_mone. lia.
-Qed.
-
-Lemma tnum_step_flip_mask : forall tv tm z,
-  wf_tnum (tv, tm) ->
-  Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm) =
-  Int64.and (Int64.or tv (Int64.and z tm)) (Int64.not z).
-Proof.
-  intros tv tm z Hwf.
-  unfold wf_tnum in Hwf; cbn [fst snd] in Hwf.
-  apply Int64.same_bits_eq. intros i Hi.
-  assert (Hwfbit := f_equal (fun x => Int64.testbit x i) Hwf).
-  cbn beta in Hwfbit.
-  rewrite Int64.bits_and in Hwfbit by lia.
-  rewrite Int64.bits_zero in Hwfbit.
-  repeat first [rewrite Int64.bits_and by lia |
-                rewrite Int64.bits_or by lia |
-                rewrite Int64.bits_not by lia].
-  destruct (Int64.testbit tv i), (Int64.testbit tm i),
-           (Int64.testbit z i); simpl in *; congruence.
-Qed.
-
-(** Strict progress for the first internal branch of [tnum_step]. *)
-Lemma tnum_step_j_gt_progress : forall tv tm z,
-  wf_tnum (tv, tm) ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = true ->
-  let p := Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  Int64.ltu z (Int64.or (Int64.and q z)
-                         (Int64.and (Int64.not q) tv)) = true.
-Proof.
-  intros tv tm z Hwf j Hj p k q.
-  assert (Hp : p = Int64.and j (Int64.not z)).
-  { subst p j. apply tnum_step_flip_mask. exact Hwf. }
-  assert (Hk : 0 < k <= Int64.zwordsize).
-  { subst k.
-    pose proof (Int64.size_range p) as Hrange.
-    pose proof (proj1 (Int64_ltu_msb_iff z j) Hj)
-      as (d & Hd & Hzd & Hjd & Hhigher).
-    assert (Hpbit : Int64.testbit p d = true).
-    { rewrite Hp, Int64.bits_and by lia.
-      rewrite Int64.bits_not by lia.
-      rewrite Hzd, Hjd. reflexivity. }
-    split; [|lia].
-    destruct (Coqlib.zeq (Int64.size p) 0); [|lia].
-    rewrite Int64.bits_size_2 in Hpbit; [discriminate | lia]. }
-  apply Int64_ltu_msb_iff.
-  exists (k - 1). repeat split; try lia.
-  - assert (Hptop : Int64.testbit p (k - 1) = true).
-    { subst k. replace (Int64.size p - 1) with (Z.pred (Int64.size p)) by lia.
-      destruct (Int64.bits_size_1 p) as [Hpzero | Htop].
-      - rewrite Hpzero, Int64.size_zero in Hk. lia.
-      - exact Htop. }
-    subst p. repeat (rewrite Int64.bits_and in Hptop by lia).
-    repeat (rewrite Int64.bits_not in Hptop by lia).
-    destruct (Int64.testbit z (k - 1)), (Int64.testbit tv (k - 1)),
-             (Int64.testbit tm (k - 1)); simpl in *; congruence.
-  - rewrite Int64.bits_or by lia.
-    rewrite Int64.bits_and by lia.
-    rewrite Int64.bits_and by lia.
-    rewrite Int64.bits_not by lia.
-    assert (Hq : Int64.testbit q (k - 1) = false).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      destruct (Coqlib.zlt (k - 1) k); [reflexivity | lia]. }
-    rewrite Hq. simpl.
-    assert (Hptop : Int64.testbit p (k - 1) = true).
-    { subst k. replace (Int64.size p - 1) with (Z.pred (Int64.size p)) by lia.
-      destruct (Int64.bits_size_1 p) as [Hpzero | Htop].
-      - rewrite Hpzero, Int64.size_zero in Hk. lia.
-      - exact Htop. }
-    subst p. repeat (rewrite Int64.bits_and in Hptop by lia).
-    repeat (rewrite Int64.bits_not in Hptop by lia).
-    destruct (Int64.testbit z (k - 1)), (Int64.testbit tv (k - 1)),
-             (Int64.testbit tm (k - 1)); simpl in *; congruence.
-  - intros i Hi.
-    rewrite Int64.bits_or by lia.
-    repeat (rewrite Int64.bits_and by lia).
-    rewrite Int64.bits_not by lia.
-    assert (Hq : Int64.testbit q i = true).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      destruct (Coqlib.zlt i k); [lia | reflexivity]. }
-    rewrite Hq. simpl. destruct (Int64.testbit z i); reflexivity.
-Qed.
-
-(** Minimality for the first internal branch of [tnum_step]. *)
-Lemma tnum_step_j_gt_minimal : forall tv tm z x,
-  wf_tnum (tv, tm) ->
-  mem_tnum x (tv, tm) ->
-  Int64.ltu z x = true ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = true ->
-  let p := Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  let r := Int64.or (Int64.and q z) (Int64.and (Int64.not q) tv) in
-  Int64.unsigned r <= Int64.unsigned x.
-Proof.
-  intros tv tm z x Hwf Hmem Hzx j Hzj p k q r.
-  assert (Hk : 0 < k <= Int64.zwordsize).
-  { subst k p.
-    pose proof (Int64.size_range
-      (Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm))) as Hrng.
-    pose proof (proj1 (Int64_ltu_msb_iff z j) Hzj)
-      as (d & Hd & Hzd & Hjd & Hhigher).
-    assert (Hpbit :
-      Int64.testbit
-        (Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm)) d = true).
-    { unfold j in Hjd.
-      rewrite Int64.bits_or in Hjd by lia.
-      rewrite Int64.bits_and in Hjd by lia.
-      repeat (rewrite Int64.bits_and by lia).
-      repeat (rewrite Int64.bits_not by lia).
-      assert (Hwfbit := f_equal (fun w => Int64.testbit w d) Hwf).
-      unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit.
-      cbn beta in Hwfbit. rewrite Int64.bits_and in Hwfbit by lia.
-      rewrite Int64.bits_zero in Hwfbit.
-      destruct (Int64.testbit z d), (Int64.testbit tv d),
-               (Int64.testbit tm d); simpl in *; congruence. }
-    split; [|lia].
-    destruct (Coqlib.zeq
-      (Int64.size (Int64.and (Int64.and (Int64.not z) tv) (Int64.not tm))) 0);
-      [|lia].
-    rewrite Int64.bits_size_2 in Hpbit; [discriminate | lia]. }
-  destruct (Z.lt_trichotomy (Int64.unsigned r) (Int64.unsigned x))
-    as [Hrx | [Heq | Hxr]]; try lia.
-  exfalso.
-  assert (Hlt_xr : Int64.ltu x r = true).
-  { unfold Int64.ltu. destruct (Coqlib.zlt _ _); [reflexivity | lia]. }
-  pose proof (proj1 (Int64_ltu_msb_iff x r) Hlt_xr)
-    as (e & He & Hxe & Hre & Hhigher_xr).
-  destruct (Coqlib.zlt e k) as [Helow | Hehigh].
-  - assert (Hq : Int64.testbit q e = false).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      destruct (Coqlib.zlt e k); [reflexivity | lia]. }
-    unfold r in Hre.
-    rewrite Int64.bits_or in Hre by lia.
-    repeat (rewrite Int64.bits_and in Hre by lia).
-    rewrite Int64.bits_not in Hre by lia.
-    rewrite Hq in Hre. simpl in Hre.
-    unfold mem_tnum in Hmem; cbn [fst snd] in Hmem.
-    assert (Hmembit := f_equal (fun w => Int64.testbit w e) Hmem).
-    cbn beta in Hmembit.
-    rewrite Int64.bits_and in Hmembit by lia.
-    rewrite Int64.bits_not in Hmembit by lia.
-    rewrite Hre, Hxe in Hmembit. discriminate.
-  - assert (Hq : Int64.testbit q e = true).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      destruct (Coqlib.zlt e k); [lia | reflexivity]. }
-    assert (Hze : Int64.testbit z e = true).
-    { unfold r in Hre.
-      rewrite Int64.bits_or in Hre by lia.
-      repeat (rewrite Int64.bits_and in Hre by lia).
-      rewrite Int64.bits_not in Hre by lia.
-      rewrite Hq in Hre. simpl in Hre.
-      destruct (Int64.testbit z e); simpl in Hre; congruence. }
-    pose proof (proj1 (Int64_ltu_msb_iff z x) Hzx)
-      as (d & Hd & Hzd & Hxd & Hhigher_zx).
-    assert (Hed : e < d).
-    { destruct (Z.lt_trichotomy e d) as [|[Heqd|Hde]]; auto.
-      - subst d. congruence.
-      - specialize (Hhigher_zx e ltac:(lia)). congruence. }
-    assert (Hqd : Int64.testbit q d = true).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      destruct (Coqlib.zlt d k); [lia | reflexivity]. }
-    specialize (Hhigher_xr d ltac:(lia)).
-    unfold r in Hhigher_xr.
-    rewrite Int64.bits_or in Hhigher_xr by lia.
-    repeat (rewrite Int64.bits_and in Hhigher_xr by lia).
-    rewrite Int64.bits_not in Hhigher_xr by lia.
-    rewrite Hqd, Hzd, Hxd in Hhigher_xr. discriminate.
-Qed.
-
-(** Every value returned by [tnum_step] is a member of its input tnum. *)
-Theorem tnum_step_sound : forall t z,
-  wf_tnum t ->
-  mem_tnum (tnum_step t z) t.
-Proof.
-  intros [tv tm] z Hwf.
-  unfold tnum_step; cbn [fst snd].
-  destruct (negb (Int64.ltu z (Int64.or tv tm))) eqn:Hmax.
-  - unfold mem_tnum; cbn [fst snd].
-    apply Int64.same_bits_eq. intros n Hn.
-    assert (Hwfbit := f_equal (fun x => Int64.testbit x n) Hwf).
-    unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit.
-    cbn beta in Hwfbit.
-    rewrite Int64.bits_and in Hwfbit by lia.
-    rewrite Int64.bits_zero in Hwfbit.
-    rewrite Int64.bits_and by lia.
-    rewrite Int64.bits_not by lia.
-    rewrite Int64.bits_or by lia.
-    destruct (Int64.testbit tv n), (Int64.testbit tm n);
-      simpl in *; congruence.
-  - destruct (Int64.ltu z tv) eqn:Hmin.
-    + unfold mem_tnum; cbn [fst snd].
-      apply Int64.same_bits_eq. intros n Hn.
-      assert (Hwfbit := f_equal (fun x => Int64.testbit x n) Hwf).
-      unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit.
-      cbn beta in Hwfbit.
-      rewrite Int64.bits_and in Hwfbit by lia.
-      rewrite Int64.bits_zero in Hwfbit.
-      rewrite Int64.bits_and by lia.
-      rewrite Int64.bits_not by lia.
-      destruct (Int64.testbit tv n), (Int64.testbit tm n);
-        simpl in *; congruence.
-    + set (j := Int64.or tv (Int64.and z tm)).
-      destruct (Int64.ltu z j) eqn:Hj.
-      * set (p := Int64.and (Int64.and (Int64.not z) tv)
-                            (Int64.not tm)).
-        set (ks := Int64.size p).
-        set (q := Int64.shl Int64.mone (Int64.repr ks)).
-        assert (Hp : p = Int64.and j (Int64.not z)).
-        { subst p j. apply tnum_step_flip_mask. exact Hwf. }
-        assert (Hks : 0 <= ks <= Int64.zwordsize).
-        { subst ks. apply Int64.size_range. }
-        assert (Hks_repr : Int64.unsigned (Int64.repr ks) = ks).
-        { apply Int64.unsigned_repr. split; [lia |].
-          change Int64.zwordsize with 64 in Hks.
-          change Int64.max_unsigned with 18446744073709551615. lia. }
-        unfold mem_tnum; cbn [fst snd].
-        apply Int64.same_bits_eq. intros n Hn.
-        assert (Hwfbit := f_equal (fun x => Int64.testbit x n) Hwf).
-        unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit.
-        cbn beta in Hwfbit.
-        rewrite Int64.bits_and in Hwfbit by lia.
-        rewrite Int64.bits_zero in Hwfbit.
-        repeat first [rewrite Int64.bits_and by lia |
-                      rewrite Int64.bits_or by lia |
-                      rewrite Int64.bits_not by lia].
-        destruct (Coqlib.zlt n ks) as [Hlow | Hhigh].
-        -- assert (Hq : Int64.testbit q n = false).
-           { subst q. rewrite Int64.bits_shl by lia.
-             rewrite Hks_repr.
-             destruct (Coqlib.zlt n ks); [reflexivity | lia]. }
-           rewrite Hq.
-           destruct (Int64.testbit tv n), (Int64.testbit tm n),
-                    (Int64.testbit z n); simpl in *; congruence.
-        -- assert (Hzj : Int64.testbit z n = Int64.testbit j n).
-           { apply Int64_ltu_high_bits_eq; [exact Hj |].
-             rewrite <- Hp. subst ks. lia. }
-           unfold j in Hzj.
-           rewrite Int64.bits_or in Hzj by lia.
-           rewrite Int64.bits_and in Hzj by lia.
-           destruct (Int64.testbit tv n), (Int64.testbit tm n),
-                    (Int64.testbit z n), (Int64.testbit q n);
-             simpl in *; try congruence.
-      * unfold mem_tnum; cbn [fst snd].
-        apply Int64.same_bits_eq. intros n Hn.
-        assert (Hwfbit := f_equal (fun x => Int64.testbit x n) Hwf).
-        unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit.
-        cbn beta in Hwfbit.
-        rewrite Int64.bits_and in Hwfbit by lia.
-        rewrite Int64.bits_zero in Hwfbit.
-        repeat first [rewrite Int64.bits_and by lia |
-                      rewrite Int64.bits_or by lia |
-                      rewrite Int64.bits_not by lia].
-        destruct (Int64.testbit tv n), (Int64.testbit tm n);
-          simpl in *; try congruence.
-        all: btauto.
 Qed.
 
 Lemma land_ub : forall x y,
@@ -665,9 +390,7 @@ Proof.
   lia.
 Qed.
 
-(** Carry generated by adding [2^k].  These three lemmas isolate the
-    ripple-carry argument used by the second internal branch of
-    [tnum_step]. *)
+(** Bit-level carry propagation when adding [2^k]. *)
 Lemma add_carry_pow2_below : forall x k n,
     (n <= k)%nat ->
     add_carry_bit x (2 ^ Z.of_nat k) false n = false.
@@ -869,535 +592,245 @@ Proof.
   - change (Int64.testbit v (Z.of_nat c) = false). exact Hzero.
 Qed.
 
-Lemma tnum_step_drop_mask : forall tv tm z,
-  Int64.and (Int64.and z (Int64.not tv)) (Int64.not tm) =
-  Int64.and z (Int64.not (Int64.or tv (Int64.and z tm))).
+(** Bit-order proof of the Linux successor algorithm. *)
+
+Local Lemma tnum_step_ltu_iff : forall x y,
+  Int64.ltu x y = true <-> Int64.unsigned x < Int64.unsigned y.
 Proof.
-  intros tv tm z. apply Int64.same_bits_eq. intros i Hi.
-  repeat first [rewrite Int64.bits_and by lia |
-                rewrite Int64.bits_or by lia |
-                rewrite Int64.bits_not by lia].
-  destruct (Int64.testbit tv i), (Int64.testbit tm i),
-           (Int64.testbit z i); reflexivity.
+  intros x y. unfold Int64.ltu.
+  destruct (Coqlib.zlt _ _); split; intros; auto; congruence.
 Qed.
 
-Lemma Int64_ltu_false_high_bits_eq : forall x y i,
-  Int64.ltu x y = false ->
-  Int64.size (Int64.and x (Int64.not y)) <= i < Int64.zwordsize ->
-  Int64.testbit x i = Int64.testbit y i.
+Local Lemma tnum_step_inc_skip : forall d m x i,
+  0 <= i < Int64.zwordsize ->
+  Int64.testbit d i = false ->
+  (forall j, i < j < Int64.zwordsize ->
+     Int64.testbit d j = Int64.testbit x j) ->
+  Int64.and x m = x ->
+  Int64.size (Int64.and d (Int64.not m)) <= i.
 Proof.
-  intros x y i Hnlt Hi.
-  destruct (Z.lt_trichotomy (Int64.unsigned x) (Int64.unsigned y))
-    as [Hxy | [Heq | Hyx]].
-  - unfold Int64.ltu in Hnlt. destruct (Coqlib.zlt _ _); lia + discriminate.
-  - assert (x = y).
-    { rewrite <- (Int64.repr_unsigned x), <- (Int64.repr_unsigned y), Heq.
-      reflexivity. }
-    subst y. reflexivity.
-  - apply eq_sym. apply Int64_ltu_high_bits_eq.
-    + unfold Int64.ltu. destruct (Coqlib.zlt _ _); lia + reflexivity.
-    + exact Hi.
+  intros d m x i Hi Hd Habove Hsub.
+  apply Int64.bits_size_3; [lia |].
+  intros j Hj.
+  rewrite Int64.bits_and, Int64.bits_not by lia.
+  destruct (Z.eq_dec i j) as [<- | Hne]; [now rewrite Hd |].
+  rewrite (Habove j) by lia.
+  pose proof (f_equal (fun y => Int64.testbit y j) Hsub) as Hbit.
+  cbn beta in Hbit. rewrite Int64.bits_and in Hbit by lia.
+  destruct (Int64.testbit x j), (Int64.testbit m j); simpl in *; congruence.
 Qed.
 
-(** In the carry branch there is a least unknown bit [c >= k] at which
-    [z] is zero.  All bits of [v] from [k] through [c-1] are one, so adding
-    [2^k] stops exactly at [c]. *)
-Lemma tnum_step_j_le_pivot : forall tv tm z,
-  wf_tnum (tv, tm) ->
-  Int64.ltu z (Int64.or tv tm) = true ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = false ->
-  let p := Int64.and (Int64.and z (Int64.not tv)) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  let v := Int64.or (Int64.and (Int64.and q tm) z)
-                    (Int64.and q (Int64.not tm)) in
-  exists kn c,
-    Z.of_nat kn = k /\
-    (kn <= c < 64)%nat /\
-    Int64.testbit tm (Z.of_nat c) = true /\
-    Int64.testbit z (Z.of_nat c) = false /\
-    Int64.testbit v (Z.of_nat c) = false /\
-    (forall i, (kn <= i < c)%nat ->
-       Int64.testbit v (Z.of_nat i) = true) /\
-    (forall i, (i < kn)%nat ->
-       Int64.testbit v (Z.of_nat i) = false) /\
-    (forall i, (kn <= i < 64)%nat ->
-       Int64.testbit z (Z.of_nat i) =
-       Int64.testbit j (Z.of_nat i)).
+Local Lemma tnum_step_inc_spec : forall d m,
+  Int64.ltu d m = true ->
+  let r := tnum_step_inc d m in
+  Int64.and r m = r /\ Int64.ltu d r = true /\
+  forall x, Int64.and x m = x -> Int64.ltu d x = true ->
+    Int64.unsigned r <= Int64.unsigned x.
 Proof.
-  intros tv tm z Hwf Hztmax j Hj p k q v.
-  assert (Hp : p = Int64.and z (Int64.not j)).
-  { subst p j. apply tnum_step_drop_mask. }
-  assert (Hk : 0 <= k <= Int64.zwordsize).
-  { subst k. apply Int64.size_range. }
-  assert (Hhigh : forall i, k <= i < Int64.zwordsize ->
-      Int64.testbit z i = Int64.testbit j i).
-  { intros i Hi. apply Int64_ltu_false_high_bits_eq; [exact Hj |].
-    rewrite <- Hp. subst k. exact Hi. }
-  pose proof (proj1 (Int64_ltu_msb_iff z (Int64.or tv tm)) Hztmax)
-    as (d & Hd & Hzd & Hmaxd & Hhigher).
-  assert (Hpd_high : forall i, d <= i < Int64.zwordsize ->
-      Int64.testbit p i = false).
+  intros d m Hdm r.
+  set (p := Int64.and d (Int64.not m)).
+  set (k := Int64.size p).
+  set (filled := Int64.or (Int64.or d (Int64.repr (Z.ones k))) (Int64.not m)).
+  set (inc := Int64.add filled Int64.one).
+  assert (Hr : r = Int64.and inc m) by reflexivity.
+  assert (Hk : 0 <= k) by (subst k; pose proof (Int64.size_range p); lia).
+  assert (Hfill : forall i, 0 <= i < Int64.zwordsize ->
+    Int64.testbit filled i =
+      ((Int64.testbit d i || (i <? k)) || negb (Int64.testbit m i))%bool).
+  { intros i Hi. subst filled.
+    rewrite !Int64.bits_or, Int64.bits_not, Int64.testbit_repr by lia.
+    destruct (i <? k) eqn:Hik.
+    - apply Z.ltb_lt in Hik. rewrite Z.ones_spec_low by lia. reflexivity.
+    - apply Z.ltb_ge in Hik. rewrite Z.ones_spec_high by lia. reflexivity. }
+  assert (Hsubr : Int64.and r m = r).
+  { rewrite Hr, Int64.and_assoc, Int64.and_idem. reflexivity. }
+  apply Int64_ltu_msb_iff in Hdm.
+  destruct Hdm as (h & Hh & Hdh & Hmh & Hhigh).
+  assert (Hkh : k <= h).
+  { apply (tnum_step_inc_skip d m m h); auto using Int64.and_idem. }
+  assert (Hzero : Int64.testbit filled h = false).
+  { rewrite Hfill, Hdh, Hmh by lia.
+    assert (E : (h <? k) = false) by (apply Z.ltb_ge; lia).
+    now rewrite E. }
+  set (is_zero := fun n : nat => negb (Int64.testbit filled (Z.of_nat n))).
+  assert (Hzero_h : is_zero (Z.to_nat h) = true).
+  { subst is_zero. cbn beta. rewrite Z2Nat.id, Hzero by lia. reflexivity. }
+  destruct (first_true_up_to_exists is_zero (Z.to_nat h) Hzero_h)
+    as (c & Hch & Hzero_c & Hones).
+  set (pivot := Z.of_nat c).
+  assert (Hpivot : 0 <= pivot < Int64.zwordsize) by (subst pivot; lia).
+  change (negb (Int64.testbit filled pivot) = true) in Hzero_c.
+  apply negb_true_iff in Hzero_c.
+  assert (Hpivot_bits : Int64.testbit d pivot = false /\ k <= pivot /\
+                         Int64.testbit m pivot = true).
+  { rewrite Hfill in Hzero_c by lia.
+    apply orb_false_iff in Hzero_c as [Hleft Hm].
+    apply orb_false_iff in Hleft as [Hd Hlt].
+    apply Z.ltb_ge in Hlt. apply negb_false_iff in Hm. auto. }
+  destruct Hpivot_bits as (Hdp & Hkp & Hmp).
+  assert (Hinc : forall i, 0 <= i < Int64.zwordsize ->
+    Int64.testbit inc i =
+    if i <? pivot then false else if i =? pivot then true else Int64.testbit filled i).
+  { intros i Hi. unfold inc.
+    replace i with (Z.of_nat (Z.to_nat i)) at 1 by lia.
+    pose proof (Int64_add_shl_one_chain_bits filled 0 c (Z.to_nat i)) as Hchain.
+    change Int64.zwordsize with 64 in Hi, Hpivot.
+    specialize (Hchain ltac:(lia) ltac:(lia) ltac:(lia)).
+    specialize (Hchain ltac:(intros n Hn;
+      specialize (Hones n ltac:(lia));
+      change (negb (Int64.testbit filled (Z.of_nat n)) = false) in Hones;
+      now apply negb_false_iff in Hones) Hzero_c).
+    change (Int64.shl Int64.one (Int64.repr (Z.of_nat 0))) with Int64.one in Hchain.
+    rewrite Hchain.
+    replace (Nat.ltb (Z.to_nat i) 0) with false by
+      (symmetry; apply Nat.ltb_ge; lia).
+    assert (Elt : Nat.ltb (Z.to_nat i) c = (i <? pivot)).
+    { symmetry. destruct (Nat.ltb (Z.to_nat i) c) eqn:E.
+      - apply Nat.ltb_lt in E. apply Z.ltb_lt. subst pivot. lia.
+      - apply Nat.ltb_ge in E. apply Z.ltb_ge. subst pivot. lia. }
+    assert (Eeq : Nat.eqb (Z.to_nat i) c = (i =? pivot)).
+    { symmetry. destruct (Nat.eqb (Z.to_nat i) c) eqn:E.
+      - apply Nat.eqb_eq in E. apply Z.eqb_eq. subst pivot. lia.
+      - apply Nat.eqb_neq in E. apply Z.eqb_neq. subst pivot. lia. }
+    rewrite Elt, Eeq, !Z2Nat.id by lia. reflexivity. }
+  assert (Hrlow : forall i, 0 <= i < pivot -> Int64.testbit r i = false).
+  { intros i Hi. rewrite Hr, Int64.bits_and, Hinc by lia.
+    destruct (i <? pivot) eqn:E; [reflexivity | apply Z.ltb_ge in E; lia]. }
+  assert (Hrp : Int64.testbit r pivot = true).
+  { rewrite Hr, Int64.bits_and, Hinc, Hmp, Z.ltb_irrefl, Z.eqb_refl by lia.
+    reflexivity. }
+  assert (Hrhigh : forall i, pivot < i < Int64.zwordsize ->
+    Int64.testbit r i = Int64.testbit d i).
   { intros i Hi.
-    subst p. repeat first [rewrite Int64.bits_and by lia |
-                          rewrite Int64.bits_or by lia |
-                          rewrite Int64.bits_not by lia].
-    destruct (Coqlib.zeq i d) as [Heq | Hneq].
-    - subst i. rewrite Hzd. reflexivity.
-    - specialize (Hhigher i ltac:(lia)).
-      rewrite Int64.bits_or in Hhigher by lia.
-      destruct (Int64.testbit z i), (Int64.testbit tv i),
-               (Int64.testbit tm i); simpl in *; congruence. }
-  assert (Hkd : k <= d).
-  { subst k. apply Int64.bits_size_3; [lia |]. intros i Hi.
-    apply Hpd_high. lia. }
-  assert (Hjd : Int64.testbit j d = false).
-  { rewrite <- (Hhigh d ltac:(lia)). exact Hzd. }
-  assert (Htmd : Int64.testbit tm d = true).
-  { unfold j in Hjd. rewrite Int64.bits_or in Hjd by lia.
-    rewrite Int64.bits_and in Hjd by lia.
-    rewrite Int64.bits_or in Hmaxd by lia.
-    assert (Hwfbit := f_equal (fun w => Int64.testbit w d) Hwf).
-    unfold wf_tnum in Hwfbit; cbn [fst snd] in Hwfbit; cbn beta in Hwfbit.
-    rewrite Int64.bits_and in Hwfbit by lia.
-    rewrite Int64.bits_zero in Hwfbit.
-    rewrite Hzd in Hjd.
-    destruct (Int64.testbit tv d), (Int64.testbit tm d);
-      simpl in *; congruence. }
-  set (avail := Int64.and (Int64.and q tm) (Int64.not z)).
-  assert (Hqd : Int64.testbit q d = true).
-  { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-    destruct (Coqlib.zlt d k); [lia | reflexivity]. }
-  assert (Havaild : Int64.testbit avail d = true).
-  { subst avail. repeat first [rewrite Int64.bits_and by lia |
-                              rewrite Int64.bits_not by lia].
-    rewrite Hqd, Htmd, Hzd. reflexivity. }
-  set (f := fun n : nat => Int64.testbit avail (Z.of_nat n)).
-  assert (Hfd : f (Z.to_nat d) = true).
-  { unfold f. replace (Z.of_nat (Z.to_nat d)) with d by lia. exact Havaild. }
-  destruct (first_true_up_to_exists f (Z.to_nat d) Hfd)
-    as (c & Hcd & Hfc & Hfirst).
-  set (kn := Z.to_nat k).
-  assert (HknZ : Z.of_nat kn = k).
-  { subst kn. apply Z2Nat.id. lia. }
-  assert (Hc64 : (c < 64)%nat).
-  { eapply Nat.le_lt_trans; [exact Hcd |].
-    apply Nat2Z.inj_lt.
-    rewrite Z2Nat.id by lia. change Int64.zwordsize with 64 in Hd. lia. }
-  assert (Hfc_bits : Int64.testbit q (Z.of_nat c) = true /\
-                     Int64.testbit tm (Z.of_nat c) = true /\
-                     Int64.testbit z (Z.of_nat c) = false).
-  { subst f avail. simpl in Hfc.
-    repeat first [rewrite Int64.bits_and in Hfc by lia |
-                  rewrite Int64.bits_not in Hfc by lia].
-    destruct (Int64.testbit q (Z.of_nat c)),
-             (Int64.testbit tm (Z.of_nat c)),
-             (Int64.testbit z (Z.of_nat c)); simpl in Hfc;
-      try discriminate; repeat split; reflexivity. }
-  destruct Hfc_bits as (Hqc & Htmc & Hzc).
-  assert (Hknc : (kn <= c)%nat).
-  { destruct (Nat.le_gt_cases kn c); auto.
-    assert (Int64.testbit q (Z.of_nat c) = false).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      rewrite <- HknZ. destruct (Coqlib.zlt (Z.of_nat c) (Z.of_nat kn));
-        [reflexivity | lia]. }
-    congruence. }
-  exists kn, c. repeat split; try assumption.
-  - subst v. repeat first [rewrite Int64.bits_and by lia |
-                          rewrite Int64.bits_or by lia |
-                          rewrite Int64.bits_not by lia].
-    rewrite Hqc, Htmc, Hzc. reflexivity.
-  - intros i Hi.
-    assert (Hqi : Int64.testbit q (Z.of_nat i) = true).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      rewrite <- HknZ. destruct (Coqlib.zlt (Z.of_nat i) (Z.of_nat kn));
-        [lia | reflexivity]. }
-    assert (Havi : Int64.testbit avail (Z.of_nat i) = false).
-    { specialize (Hfirst i ltac:(lia)). subst f. exact Hfirst. }
-    subst v avail.
-    repeat first [rewrite Int64.bits_and in Havi by lia |
-                  rewrite Int64.bits_not in Havi by lia].
-    repeat first [rewrite Int64.bits_and by lia |
-                  rewrite Int64.bits_or by lia |
-                  rewrite Int64.bits_not by lia].
-    rewrite Hqi in *.
-    destruct (Int64.testbit tm (Z.of_nat i)),
-             (Int64.testbit z (Z.of_nat i)); simpl in *; congruence.
-  - intros i Hi.
-    assert (Hqi : Int64.testbit q (Z.of_nat i) = false).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      rewrite <- HknZ. destruct (Coqlib.zlt (Z.of_nat i) (Z.of_nat kn));
-        [reflexivity | lia]. }
-    subst v. repeat first [rewrite Int64.bits_and by lia |
-                          rewrite Int64.bits_or by lia |
-                          rewrite Int64.bits_not by lia].
-    rewrite Hqi. reflexivity.
-  - intros i Hi. apply Hhigh. split.
-    + rewrite <- HknZ. lia.
-    + change Int64.zwordsize with 64. lia.
+    assert (Hpi : Int64.testbit p i = false) by (apply Int64.bits_size_2; lia).
+    subst p. rewrite Int64.bits_and, Int64.bits_not in Hpi by lia.
+    rewrite Hr, Int64.bits_and, Hinc by lia.
+    destruct (i <? pivot) eqn:E; [apply Z.ltb_lt in E; lia |].
+    destruct (i =? pivot) eqn:F; [apply Z.eqb_eq in F; lia |].
+    rewrite Hfill by lia.
+    destruct (i <? k) eqn:G; [apply Z.ltb_lt in G; lia |].
+    destruct (Int64.testbit d i), (Int64.testbit m i); simpl in *; congruence. }
+  split; [exact Hsubr |]. split.
+  - apply Int64_ltu_msb_iff. exists pivot.
+    split; [exact Hpivot |]. split; [exact Hdp |]. split; [exact Hrp |].
+    intros i Hi. symmetry. apply Hrhigh. exact Hi.
+  - intros x Hsub Hdx.
+    apply Int64_ltu_msb_iff in Hdx.
+    destruct Hdx as (q & Hq & Hdq & Hxq & Habove).
+    assert (Hkq : k <= q) by (apply (tnum_step_inc_skip d m x q); assumption).
+    assert (Hmq : Int64.testbit m q = true).
+    { pose proof (f_equal (fun y => Int64.testbit y q) Hsub) as Hbit.
+      cbn beta in Hbit. rewrite Int64.bits_and, Hxq in Hbit by lia.
+      exact Hbit. }
+    assert (Hpq : pivot <= q).
+    { destruct (Z_lt_ge_dec q pivot) as [Hlt | Hge]; [exfalso | lia].
+      assert (Hlow : (Z.to_nat q < c)%nat) by (subst pivot; lia).
+      specialize (Hones (Z.to_nat q) Hlow).
+      subst is_zero. cbn beta in Hones. rewrite Z2Nat.id in Hones by lia.
+      rewrite Hfill, Hmq, Hdq in Hones by lia.
+      destruct (q <? k) eqn:E; [apply Z.ltb_lt in E; lia | discriminate]. }
+    destruct (Z.eq_dec q pivot) as [-> | Hneq].
+    + apply Zbits.Ztestbit_le.
+      * apply Int64.unsigned_range_2.
+      * intros i Hi Hrbit.
+        change (Int64.testbit r i = true) in Hrbit.
+        change (Int64.testbit x i = true).
+        destruct (Z_lt_ge_dec i Int64.zwordsize).
+        2:{ rewrite Int64.bits_above in Hrbit by lia. discriminate. }
+        destruct (Z.lt_trichotomy i pivot) as [Hlt | [-> | Hgt]].
+        -- rewrite Hrlow in Hrbit by lia. discriminate.
+        -- exact Hxq.
+        -- rewrite Hrhigh in Hrbit by lia. rewrite <- Habove by lia. exact Hrbit.
+    + apply Z.lt_le_incl, tnum_step_ltu_iff, Int64_ltu_msb_iff.
+      exists q. split; [exact Hq |]. split; [|split; [exact Hxq |]].
+      * rewrite Hrhigh by lia. exact Hdq.
+      * intros i Hi. rewrite Hrhigh, Habove by lia. reflexivity.
 Qed.
 
-Lemma tnum_step_j_le_progress : forall tv tm z,
-  wf_tnum (tv, tm) ->
-  Int64.ltu z (Int64.or tv tm) = true ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = false ->
-  let p := Int64.and (Int64.and z (Int64.not tv)) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  let v := Int64.or (Int64.and (Int64.and q tm) z)
-                    (Int64.and q (Int64.not tm)) in
-  let u := Int64.add v (Int64.shl Int64.one (Int64.repr k)) in
-  let r := Int64.or (Int64.and u tm) tv in
-  Int64.ltu z r = true.
+Local Lemma tnum_member_from_submask : forall v m x,
+  wf_tnum (v, m) -> mem_tnum (Int64.or v (Int64.and x m)) (v, m).
 Proof.
-  intros tv tm z Hwf Hztmax j Hj p k q v u r.
-  pose proof (tnum_step_j_le_pivot tv tm z Hwf Hztmax Hj)
-    as (kn & c & HknZ & Hknc & Htmc & Hzc & Hvc & Hones & Hlow & Hhigh).
-  subst k.
-  fold p in HknZ.
-  apply Int64_ltu_msb_iff. exists (Z.of_nat c).
-  assert (Hcword : 0 <= Z.of_nat c < Int64.zwordsize).
-  { change Int64.zwordsize with 64. lia. }
-  split; [exact Hcword |]. split; [exact Hzc |]. split.
-  - unfold r.
-    rewrite Int64.bits_or by exact Hcword.
-    rewrite Int64.bits_and by exact Hcword.
-    assert (Huc : Int64.testbit u (Z.of_nat c) = true).
-    { unfold u.
-      pose proof (Int64_add_shl_one_chain_bits v kn c c
-        (proj1 Hknc) (proj2 Hknc) (proj2 Hknc) Hones Hvc) as Hu.
-      replace (c <? kn)%nat with false in Hu
-        by (symmetry; apply Nat.ltb_ge; lia).
-      rewrite Nat.ltb_irrefl, Nat.eqb_refl in Hu.
-      rewrite HknZ in Hu. exact Hu. }
-    rewrite Huc, Htmc. reflexivity.
-  - intros i Hi.
-    set (n := Z.to_nat i).
-    assert (HnZ : Z.of_nat n = i).
-    { subst n. apply Z2Nat.id. lia. }
-    assert (Hnc : (c < n)%nat).
-    { apply Nat2Z.inj_lt. rewrite HnZ. lia. }
-    assert (Hn64 : (n < 64)%nat).
-    { apply Nat2Z.inj_lt. rewrite HnZ. change Int64.zwordsize with 64 in Hi.
-      lia. }
-    assert (Huvi : Int64.testbit u i = Int64.testbit v i).
-    { unfold u.
-      pose proof (Int64_add_shl_one_chain_bits v kn c n
-        (proj1 Hknc) (proj2 Hknc) Hn64 Hones Hvc) as Hu.
-      replace (n <? kn)%nat with false in Hu
-        by (symmetry; apply Nat.ltb_ge; lia).
-      replace (n <? c)%nat with false in Hu
-        by (symmetry; apply Nat.ltb_ge; lia).
-      replace (n =? c)%nat with false in Hu
-        by (symmetry; apply Nat.eqb_neq; lia).
-      rewrite HknZ in Hu.
-      rewrite HnZ in Hu. exact Hu. }
-    assert (Hzji : Int64.testbit z i = Int64.testbit j i).
-    { specialize (Hhigh n ltac:(lia)). rewrite HnZ in Hhigh. exact Hhigh. }
-    assert (Hqi : Int64.testbit q i = true).
-    { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-      rewrite <- HnZ, <- HknZ.
-      destruct (Coqlib.zlt (Z.of_nat n) (Z.of_nat kn)); [lia | reflexivity]. }
-    rewrite Hzji. unfold r, j, v.
-    repeat first [rewrite Int64.bits_and by lia |
-                  rewrite Int64.bits_or by lia |
-                  rewrite Int64.bits_not by lia].
-    rewrite Huvi.
-    unfold v. repeat first [rewrite Int64.bits_and by lia |
-                            rewrite Int64.bits_or by lia |
-                            rewrite Int64.bits_not by lia].
-    rewrite Hqi.
-    destruct (Int64.testbit tv i), (Int64.testbit tm i),
-             (Int64.testbit z i); reflexivity.
+  intros v m x Hwf.
+  unfold wf_tnum in Hwf. unfold mem_tnum. cbn [fst snd] in *.
+  apply Int64.same_bits_eq. intros i Hi.
+  pose proof (f_equal (fun y => Int64.testbit y i) Hwf) as Hbit.
+  cbn beta in Hbit. rewrite Int64.bits_and, Int64.bits_zero in Hbit by lia.
+  rewrite !Int64.bits_and, Int64.bits_or, Int64.bits_and, Int64.bits_not by lia.
+  destruct (Int64.testbit v i), (Int64.testbit m i), (Int64.testbit x i);
+    simpl in *; congruence.
 Qed.
 
-Lemma tnum_step_j_le_result_shape : forall tv tm z,
-  wf_tnum (tv, tm) ->
-  Int64.ltu z (Int64.or tv tm) = true ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = false ->
-  let p := Int64.and (Int64.and z (Int64.not tv)) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  let v := Int64.or (Int64.and (Int64.and q tm) z)
-                    (Int64.and q (Int64.not tm)) in
-  let u := Int64.add v (Int64.shl Int64.one (Int64.repr k)) in
-  let r := Int64.or (Int64.and u tm) tv in
-  exists kn c,
-    Z.of_nat kn = k /\
-    (kn <= c < 64)%nat /\
-    Int64.testbit z (Z.of_nat c) = false /\
-    Int64.testbit r (Z.of_nat c) = true /\
-    (forall i, 0 <= i < Z.of_nat c ->
-       Int64.testbit r i = Int64.testbit tv i) /\
-    (forall i, Z.of_nat c < i < Int64.zwordsize ->
-       Int64.testbit r i = Int64.testbit z i) /\
-    (forall i, (kn <= i < c)%nat ->
-       Int64.testbit v (Z.of_nat i) = true) /\
-    (forall i, (kn <= i < 64)%nat ->
-       Int64.testbit z (Z.of_nat i) = Int64.testbit j (Z.of_nat i)).
+Theorem tnum_step_sound : forall t z,
+  wf_tnum t -> mem_tnum (tnum_step t z) t.
 Proof.
-  intros tv tm z Hwf Hztmax j Hj p k q v u r.
-  pose proof (tnum_step_j_le_pivot tv tm z Hwf Hztmax Hj)
-    as (kn & c & HknZ & Hknc & Htmc & Hzc & Hvc & Hones & Hlow & Hhigh).
-  fold p in HknZ, Hvc, Hones, Hlow.
-  fold k in HknZ.
-  fold q in Hvc, Hones, Hlow.
-  fold v in Hvc, Hones, Hlow.
-  exists kn, c.
-  split; [exact HknZ |]. split; [exact Hknc |]. split; [exact Hzc |].
-  split.
-  - unfold r. rewrite Int64.bits_or by (change Int64.zwordsize with 64; lia).
-    rewrite Int64.bits_and by (change Int64.zwordsize with 64; lia).
-    assert (Huc : Int64.testbit u (Z.of_nat c) = true).
-    { unfold u.
-      pose proof (Int64_add_shl_one_chain_bits v kn c c
-        (proj1 Hknc) (proj2 Hknc) (proj2 Hknc) Hones Hvc) as Hu.
-      replace (c <? kn)%nat with false in Hu
-        by (symmetry; apply Nat.ltb_ge; lia).
-      rewrite Nat.ltb_irrefl, Nat.eqb_refl in Hu.
-      rewrite HknZ in Hu. exact Hu. }
-    rewrite Huc, Htmc. reflexivity.
-  - split.
-    + intros i Hi.
-      set (n := Z.to_nat i).
-      assert (HnZ : Z.of_nat n = i).
-      { subst n. apply Z2Nat.id. lia. }
-      assert (Hn64 : (n < 64)%nat).
-      { apply Nat2Z.inj_lt. rewrite HnZ. change Int64.zwordsize with 64.
-        lia. }
-      assert (Hnc : (n < c)%nat).
-      { apply Nat2Z.inj_lt. rewrite HnZ. lia. }
-      assert (Hui : Int64.testbit u i = false).
-      { unfold u.
-        pose proof (Int64_add_shl_one_chain_bits v kn c n
-          (proj1 Hknc) (proj2 Hknc) Hn64 Hones Hvc) as Hu.
-        destruct (Nat.lt_ge_cases n kn) as [Hnkn | Hknn].
-        - replace (n <? kn)%nat with true in Hu
-            by (symmetry; apply Nat.ltb_lt; lia).
-          assert (Hvni : Int64.testbit v (Z.of_nat n) = false).
-          { apply Hlow. exact Hnkn. }
-          rewrite Hvni in Hu. rewrite HknZ in Hu. rewrite HnZ in Hu. exact Hu.
-        - replace (n <? kn)%nat with false in Hu
-            by (symmetry; apply Nat.ltb_ge; lia).
-          replace (n <? c)%nat with true in Hu
-            by (symmetry; apply Nat.ltb_lt; lia).
-          rewrite HknZ in Hu. rewrite HnZ in Hu. exact Hu. }
-      unfold r. rewrite Int64.bits_or by (change Int64.zwordsize with 64; lia).
-      rewrite Int64.bits_and by (change Int64.zwordsize with 64; lia).
-      rewrite Hui. reflexivity.
-    + split.
-      * intros i Hi.
-        set (n := Z.to_nat i).
-        assert (HnZ : Z.of_nat n = i).
-        { subst n. apply Z2Nat.id. lia. }
-        assert (Hnc : (c < n)%nat).
-        { apply Nat2Z.inj_lt. rewrite HnZ. lia. }
-        assert (Hn64 : (n < 64)%nat).
-        { apply Nat2Z.inj_lt. rewrite HnZ. change Int64.zwordsize with 64 in Hi.
-          lia. }
-        assert (Huvi : Int64.testbit u i = Int64.testbit v i).
-        { unfold u.
-          pose proof (Int64_add_shl_one_chain_bits v kn c n
-            (proj1 Hknc) (proj2 Hknc) Hn64 Hones Hvc) as Hu.
-          replace (n <? kn)%nat with false in Hu
-            by (symmetry; apply Nat.ltb_ge; lia).
-          replace (n <? c)%nat with false in Hu
-            by (symmetry; apply Nat.ltb_ge; lia).
-          replace (n =? c)%nat with false in Hu
-            by (symmetry; apply Nat.eqb_neq; lia).
-          rewrite HknZ in Hu. rewrite HnZ in Hu. exact Hu. }
-        assert (Hzji : Int64.testbit z i = Int64.testbit j i).
-        { specialize (Hhigh n ltac:(lia)). rewrite HnZ in Hhigh. exact Hhigh. }
-        assert (Hqi : Int64.testbit q i = true).
-        { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-          rewrite <- HnZ, <- HknZ.
-          destruct (Coqlib.zlt (Z.of_nat n) (Z.of_nat kn));
-            [lia | reflexivity]. }
-        symmetry. rewrite Hzji. unfold r, j.
-        repeat first [rewrite Int64.bits_and by lia |
-                      rewrite Int64.bits_or by lia |
-                      rewrite Int64.bits_not by lia].
-        rewrite Huvi. unfold v.
-        repeat first [rewrite Int64.bits_and by lia |
-                      rewrite Int64.bits_or by lia |
-                      rewrite Int64.bits_not by lia].
-        rewrite Hqi.
-        destruct (Int64.testbit tv i), (Int64.testbit tm i),
-                 (Int64.testbit z i); reflexivity.
-      * split; assumption.
+  intros [v m] z Hwf. unfold tnum_step.
+  destruct (negb (Int64.ltu z (Int64.or v m))).
+  - rewrite <- (Int64.and_idem m) at 1.
+    apply tnum_member_from_submask. exact Hwf.
+  - destruct (Int64.ltu z v).
+    + rewrite <- (Int64.or_zero v) at 1.
+      rewrite <- (Int64.and_zero_l m) at 1.
+      apply tnum_member_from_submask. exact Hwf.
+    + unfold tnum_step_inc. apply tnum_member_from_submask. exact Hwf.
 Qed.
 
-Lemma tnum_step_j_le_minimal : forall tv tm z x,
-  wf_tnum (tv, tm) ->
-  mem_tnum x (tv, tm) ->
-  Int64.ltu z x = true ->
-  Int64.ltu z (Int64.or tv tm) = true ->
-  let j := Int64.or tv (Int64.and z tm) in
-  Int64.ltu z j = false ->
-  let p := Int64.and (Int64.and z (Int64.not tv)) (Int64.not tm) in
-  let k := Int64.size p in
-  let q := Int64.shl Int64.mone (Int64.repr k) in
-  let v := Int64.or (Int64.and (Int64.and q tm) z)
-                    (Int64.and q (Int64.not tm)) in
-  let u := Int64.add v (Int64.shl Int64.one (Int64.repr k)) in
-  let r := Int64.or (Int64.and u tm) tv in
-  Int64.unsigned r <= Int64.unsigned x.
+Local Lemma tnum_unsigned_or_disjoint : forall v m,
+  Int64.and v m = Int64.zero ->
+  Int64.unsigned (Int64.or v m) = Int64.unsigned v + Int64.unsigned m.
 Proof.
-  intros tv tm z x Hwf Hmem Hzx Hztmax j Hj p k q v u r.
-  pose proof (tnum_step_j_le_result_shape tv tm z Hwf Hztmax Hj)
-    as (kn & c & HknZ & Hknc & Hzc & Hrc & Hbelow & Habove & Hones & Hhigh).
-  fold p in HknZ. fold k in HknZ.
-  assert (HknP : Z.of_nat kn = Int64.size p) by exact HknZ.
-  pose proof (proj1 (Int64_ltu_msb_iff z x) Hzx)
-    as (d & Hd & Hzd & Hxd & Hhigher_zx).
-  set (dn := Z.to_nat d).
-  assert (HdnZ : Z.of_nat dn = d).
-  { subst dn. apply Z2Nat.id. lia. }
-  assert (Hdn64 : (dn < 64)%nat).
-  { apply Nat2Z.inj_lt. rewrite HdnZ. change Int64.zwordsize with 64 in Hd.
-    lia. }
-  assert (Hcdn : (c <= dn)%nat).
-  { destruct (Nat.lt_ge_cases dn c) as [Hdnc | Hcdn]; auto.
-    destruct (Nat.lt_ge_cases dn kn) as [Hdnkn | Hkndn].
-    - assert (Hknpos : (0 < kn)%nat) by lia.
-      set (h := (kn - 1)%nat).
-      assert (Hhtop : Int64.testbit p (Z.of_nat h) = true).
-      { destruct (Int64.bits_size_1 p) as [Hpzero | Htop].
-        - rewrite Hpzero, Int64.size_zero in HknP. lia.
-        - replace (Z.pred (Int64.size p)) with (Z.of_nat h) in Htop.
-          + exact Htop.
-          + subst h. rewrite <- HknP. lia. }
-      assert (Hzh : Int64.testbit z (Z.of_nat h) = true /\
-                    Int64.testbit tv (Z.of_nat h) = false /\
-                    Int64.testbit tm (Z.of_nat h) = false).
-      { unfold p in Hhtop.
-        repeat first [rewrite Int64.bits_and in Hhtop by
-                        (change Int64.zwordsize with 64; lia) |
-                      rewrite Int64.bits_not in Hhtop by
-                        (change Int64.zwordsize with 64; lia)].
-        destruct (Int64.testbit z (Z.of_nat h)),
-                 (Int64.testbit tv (Z.of_nat h)),
-                 (Int64.testbit tm (Z.of_nat h)); simpl in Hhtop;
-          try discriminate; repeat split; reflexivity. }
-      destruct Hzh as (Hzh & Htvh & Htmh).
-      assert (Hxh : Int64.testbit x (Z.of_nat h) = false).
-      { unfold mem_tnum in Hmem; cbn [fst snd] in Hmem.
-        assert (Hmembit := f_equal
-          (fun w => Int64.testbit w (Z.of_nat h)) Hmem).
-        cbn beta in Hmembit.
-        rewrite Int64.bits_and in Hmembit by
-          (change Int64.zwordsize with 64; lia).
-        rewrite Int64.bits_not in Hmembit by
-          (change Int64.zwordsize with 64; lia).
-        rewrite Htvh, Htmh in Hmembit.
-        destruct (Int64.testbit x (Z.of_nat h)); simpl in *; congruence. }
-      destruct (Nat.eq_dec h dn) as [Heq | Hneq].
-      + assert (Hhd : Z.of_nat h = d) by (rewrite Heq, HdnZ; reflexivity).
-        rewrite Hhd in Hzh. congruence.
-      + assert (Hdh : d < Z.of_nat h).
-        { rewrite <- HdnZ. apply Nat2Z.inj_lt. unfold h. lia. }
-        specialize (Hhigher_zx (Z.of_nat h) ltac:(
-          change Int64.zwordsize with 64; lia)).
-        rewrite Hzh, Hxh in Hhigher_zx. discriminate.
-    - assert (Hvd : Int64.testbit v d = true).
-      { specialize (Hones dn ltac:(lia)). rewrite HdnZ in Hones. exact Hones. }
-      assert (Hzjd : Int64.testbit z d = Int64.testbit j d).
-      { specialize (Hhigh dn ltac:(lia)). rewrite HdnZ in Hhigh. exact Hhigh. }
-      assert (Hqd : Int64.testbit q d = true).
-      { subst q. rewrite Int64_shl_mone_repr_bits; try lia.
-        rewrite <- HdnZ, <- HknZ.
-        destruct (Coqlib.zlt (Z.of_nat dn) (Z.of_nat kn));
-          [lia | reflexivity]. }
-      unfold mem_tnum in Hmem; cbn [fst snd] in Hmem.
-      assert (Hmembit := f_equal (fun w => Int64.testbit w d) Hmem).
-      cbn beta in Hmembit.
-      rewrite Int64.bits_and in Hmembit by lia.
-      rewrite Int64.bits_not in Hmembit by lia.
-      unfold v, j in *.
-      repeat first [rewrite Int64.bits_and in Hvd by lia |
-                    rewrite Int64.bits_or in Hvd by lia |
-                    rewrite Int64.bits_not in Hvd by lia |
-                    rewrite Int64.bits_and in Hzjd by lia |
-                    rewrite Int64.bits_or in Hzjd by lia].
-      rewrite Hqd, Hzd, Hxd in *.
-      destruct (Int64.testbit tv d), (Int64.testbit tm d);
-        simpl in *; congruence. }
-  destruct (Nat.eq_dec c dn) as [Hcdn_eq | Hcdn_neq].
-  - assert (Hd_eq : d = Z.of_nat c).
-    { rewrite <- HdnZ. f_equal. symmetry. exact Hcdn_eq. }
-    apply Zbits.Ztestbit_le.
-    + apply Int64.unsigned_range_2.
-    + intros i Hi Hri.
-      change (Int64.testbit r i = true) in Hri.
-      change (Int64.testbit x i = true).
-      destruct (Coqlib.zlt i (Z.of_nat c)) as [Hic | Hci].
-      * rewrite Hbelow in Hri by lia.
-        unfold mem_tnum in Hmem; cbn [fst snd] in Hmem.
-        assert (Hmembit := f_equal (fun w => Int64.testbit w i) Hmem).
-        cbn beta in Hmembit.
-        rewrite Int64.bits_and in Hmembit by
-          (change Int64.zwordsize with 64; lia).
-        rewrite Int64.bits_not in Hmembit by
-          (change Int64.zwordsize with 64; lia).
-        rewrite Hri in Hmembit.
-        destruct (Int64.testbit x i), (Int64.testbit tm i);
-          simpl in *; congruence.
-      * destruct (Coqlib.zeq i (Z.of_nat c)) as [Heq | Hneq].
-        -- subst i. rewrite <- Hd_eq. exact Hxd.
-        -- destruct (Coqlib.zlt i Int64.zwordsize) as [Hiword | Hiabove].
-           ++ assert (Hrzi : Int64.testbit r i = Int64.testbit z i).
-              { apply Habove. lia. }
-              rewrite Hrzi in Hri.
-              specialize (Hhigher_zx i ltac:(lia)). congruence.
-           ++ rewrite Int64.bits_above in Hri by lia. discriminate.
-  - assert (Hcdlt : (c < dn)%nat) by lia.
-    assert (HcdZ : Z.of_nat c < d).
-    { rewrite <- HdnZ. apply Nat2Z.inj_lt. exact Hcdlt. }
-    assert (Hlt_rx : Int64.ltu r x = true).
-    { apply Int64_ltu_msb_iff. exists d.
-      split; [exact Hd |]. split.
-      - assert (Hrzd : Int64.testbit r d = Int64.testbit z d).
-        { apply Habove. lia. }
-        rewrite Hrzd. exact Hzd.
-      - split; [exact Hxd |]. intros i Hi.
-        assert (Hrzi : Int64.testbit r i = Int64.testbit z i).
-        { apply Habove. lia. }
-        rewrite Hrzi.
-        apply Hhigher_zx. exact Hi. }
-    apply Int64.ltu_inv in Hlt_rx. lia.
+  intros v m Hdisjoint.
+  apply (f_equal Int64.unsigned) in Hdisjoint.
+  rewrite <- Zland_and, Int64.unsigned_zero in Hdisjoint.
+  rewrite <- Zlor_or, <- Z.add_lor_land, Hdisjoint. lia.
 Qed.
 
-(** Full next-element specification for [tnum_step] in its non-boundary
-    domain: the result is represented by [t], is strictly greater than [z],
-    and is no greater than any other represented value strictly above [z]. *)
 Theorem tnum_step_next_correct : forall t z,
   wf_tnum t ->
   Int64.ltu z (fst t) = false ->
   Int64.ltu z (Int64.or (fst t) (snd t)) = true ->
   mem_tnum (tnum_step t z) t /\
   Int64.ltu z (tnum_step t z) = true /\
-  (forall x,
-    mem_tnum x t ->
-    Int64.ltu z x = true ->
-    Int64.unsigned (tnum_step t z) <= Int64.unsigned x).
+  (forall x, mem_tnum x t -> Int64.ltu z x = true ->
+     Int64.unsigned (tnum_step t z) <= Int64.unsigned x).
 Proof.
-  intros [tv tm] z Hwf Hmin Hmax.
-  cbn [fst snd] in Hmin, Hmax.
+  intros [v m] z Hwf Hmin Hmax. cbn [fst snd] in Hmin, Hmax.
+  split; [now apply tnum_step_sound |].
+  unfold tnum_step. rewrite Hmax. cbn [negb]. rewrite Hmin.
+  pose proof Hwf as Hvm. change (Int64.and v m = Int64.zero) in Hvm.
+  apply tnum_step_ltu_iff in Hmax.
+  rewrite tnum_unsigned_or_disjoint in Hmax by exact Hvm.
+  assert (Hvz : Int64.unsigned v <= Int64.unsigned z).
+  { unfold Int64.ltu in Hmin. destruct (Coqlib.zlt _ _); congruence || lia. }
+  set (d := Int64.sub z v).
+  assert (Hd : Int64.unsigned d = Int64.unsigned z - Int64.unsigned v).
+  { subst d. unfold Int64.sub. apply Int64.unsigned_repr.
+    pose proof (Int64.unsigned_range_2 z).
+    pose proof (Int64.unsigned_range_2 v). lia. }
+  assert (Hdm : Int64.ltu d m = true) by (apply tnum_step_ltu_iff; lia).
+  destruct (tnum_step_inc_spec d m Hdm) as (Hsub & Hdr & Hleast).
+  set (r := tnum_step_inc d m) in *.
+  assert (Hvr : Int64.and v r = Int64.zero).
+  { rewrite <- Hsub at 1. rewrite (Int64.and_commut r m).
+    rewrite <- Int64.and_assoc, Hvm, Int64.and_zero_l. reflexivity. }
+  rewrite tnum_step_ltu_iff, (tnum_unsigned_or_disjoint v r Hvr).
   split.
-  - apply tnum_step_sound. exact Hwf.
-  - unfold tnum_step; cbn [fst snd].
-    rewrite Hmax. cbn. rewrite Hmin.
-    set (j := Int64.or tv (Int64.and z tm)).
-    destruct (Int64.ltu z j) eqn:Hj; split.
-    + apply tnum_step_j_gt_progress; assumption.
-    + intros x Hmem Hzx.
-      apply tnum_step_j_gt_minimal; assumption.
-    + apply tnum_step_j_le_progress; assumption.
-    + intros x Hmem Hzx.
-      apply tnum_step_j_le_minimal; assumption.
+  - apply tnum_step_ltu_iff in Hdr. lia.
+  - intros x Hmem Hzx.
+    change (Int64.and x (Int64.not m) = v) in Hmem.
+    set (xm := Int64.and x m).
+    assert (Hx : Int64.or v xm = x).
+    { subst xm. rewrite <- Hmem, <- Int64.and_or_distrib, Int64.or_commut.
+      rewrite Int64.or_not_self, Int64.and_mone. reflexivity. }
+    assert (Hvxm : Int64.and v xm = Int64.zero).
+    { subst xm. rewrite (Int64.and_commut x m), <- Int64.and_assoc, Hvm.
+      apply Int64.and_zero_l. }
+    apply tnum_step_ltu_iff in Hzx.
+    rewrite <- Hx, (tnum_unsigned_or_disjoint v xm Hvxm) in Hzx |- *.
+    assert (Hsubxm : Int64.and xm m = xm).
+    { subst xm. rewrite Int64.and_assoc, Int64.and_idem. reflexivity. }
+    assert (Hdx : Int64.ltu d xm = true).
+    { apply tnum_step_ltu_iff. lia. }
+    specialize (Hleast xm Hsubxm Hdx). lia.
 Qed.
 
 Lemma tnum_add_eq : forall a b,
@@ -6446,4 +5879,174 @@ Proof.
                rewrite Hi, Hj in Hm2.
                rewrite !Int64.eq_true in Hm2.
                simpl in Hm2; discriminate.
+Qed.
+
+(** On well-formed tnums, the common known bits agree exactly when the
+    sets of represented values have a common member. *)
+Theorem tnum_overlap_correct : forall a b,
+  wf_tnum a -> wf_tnum b ->
+  tnum_overlap a b = true <-> exists x, mem_tnum x a /\ mem_tnum x b.
+Proof.
+  intros a b Ha Hb. unfold tnum_overlap.
+  split.
+  - intros H. apply Int64.same_if_eq in H.
+    exists (Int64.or (fst a) (fst b)).
+    split; unfold mem_tnum; apply Int64.same_bits_eq; intros i Hi;
+      pose proof (f_equal (fun x => Int64.testbit x i) H) as Hagree;
+      pose proof (f_equal (fun x => Int64.testbit x i) Ha) as Hwa;
+      pose proof (f_equal (fun x => Int64.testbit x i) Hb) as Hwb;
+      cbn beta in Hagree, Hwa, Hwb;
+      rewrite !Int64.bits_and, !Int64.bits_not in Hagree by lia;
+      rewrite Int64.bits_and, Int64.bits_zero in Hwa, Hwb by lia;
+      rewrite Int64.bits_and, Int64.bits_or, Int64.bits_not by lia;
+      destruct (Int64.testbit (fst a) i), (Int64.testbit (snd a) i),
+               (Int64.testbit (fst b) i), (Int64.testbit (snd b) i);
+      simpl in *; congruence.
+  - intros (x & Hxa & Hxb).
+    assert (H : Int64.and (fst a) (Int64.and (Int64.not (snd a)) (Int64.not (snd b))) =
+                Int64.and (fst b) (Int64.and (Int64.not (snd a)) (Int64.not (snd b)))).
+    { apply Int64.same_bits_eq. intros i Hi.
+      pose proof (mem_tnum_bit x a i Hxa Hi) as Hba.
+      pose proof (mem_tnum_bit x b i Hxb Hi) as Hbb.
+      rewrite !Int64.bits_and, !Int64.bits_not by lia.
+      rewrite <- Hba, <- Hbb.
+      btauto. }
+    rewrite H. apply Int64.eq_true.
+Qed.
+
+(** Alignment is exact: every member has the reported low zero bits,
+    and if the count is below 64, a member sets the next bit. *)
+Theorem tnum_alignment_correct : forall a,
+  wf_tnum a ->
+  let k := Int.unsigned (tnum_alignment a) in
+  0 <= k <= Int64.zwordsize /\
+  (forall x i, mem_tnum x a -> 0 <= i < k -> Int64.testbit x i = false) /\
+  (k < Int64.zwordsize -> exists x, mem_tnum x a /\ Int64.testbit x k = true).
+Proof.
+  intros [v m] Hwf. cbn zeta. unfold tnum_alignment. cbn [fst snd].
+  set (max := Int64.or v m).
+  set (u := Int64.unsigned max).
+  assert (Hmember : mem_tnum max (v,m)).
+  { subst max. rewrite <- (Int64.and_idem m) at 1.
+    apply tnum_member_from_submask. exact Hwf. }
+  assert (Hlower : forall x i, mem_tnum x (v,m) -> 0 <= i < Int64.zwordsize ->
+    Int64.testbit max i = false -> Int64.testbit x i = false).
+  { intros x i Hx Hi Hzero.
+    subst max. rewrite Int64.bits_or in Hzero by lia.
+    apply orb_false_iff in Hzero as [Hv Hm].
+    pose proof (mem_tnum_bit x (v,m) i Hx Hi) as Hbit.
+    cbn [fst snd] in Hbit. rewrite Hv, Hm in Hbit.
+    now rewrite andb_true_r in Hbit. }
+  destruct (Z.eqb u 0) eqn:Hu.
+  - apply Z.eqb_eq in Hu. change (Int.unsigned (Int.repr 64)) with 64.
+    change Int64.zwordsize with 64. repeat split; try lia.
+    intros x i Hx Hi. apply Hlower; try assumption.
+    change (Z.testbit u i = false). rewrite Hu, Z.testbit_0_l. reflexivity.
+  - apply Z.eqb_neq in Hu.
+    pose proof (Int64.unsigned_range max) as Hrange.
+    change (0 <= u < 2 ^ 64) in Hrange.
+    assert (Hpos : 0 < u) by lia.
+    destruct (Z_lsb_is_pow2 u Hpos) as (_ & k & Hk & Hlsb).
+    pose proof (Z_lsb_range u 64 ltac:(lia)) as Hlsb_range.
+    assert (Hk64 : k < 64).
+    { destruct (Z_lt_ge_dec k 64); [assumption |].
+      assert (2 ^ 64 <= 2 ^ k) by (apply Z.pow_le_mono_r; lia).
+      lia. }
+    rewrite <- Hlsb, Z.log2_pow2 by lia.
+    rewrite Int.unsigned_repr by (change Int.max_unsigned with 4294967295; lia).
+    split; [change Int64.zwordsize with 64; lia |]. split.
+    + intros x i Hx Hi. apply Hlower; try assumption.
+      * change Int64.zwordsize with 64. lia.
+      * change (Z.testbit u i = false).
+        apply Z_testbit_lt_lsb; [lia |].
+        rewrite <- Hlsb.
+        replace (2 ^ k - 1) with (Z.ones k) by (rewrite Z.ones_equiv; lia).
+        apply Z.ones_spec_low. lia.
+    + intros _. exists max. split; [exact Hmember |].
+      change (Z.testbit u k = true).
+      assert (Hbit : Z.testbit (Z.land u (-u)) k = true).
+      { rewrite <- Hlsb. now apply Z.pow2_bits_true. }
+      rewrite Z.land_spec in Hbit. now apply andb_true_iff in Hbit as [].
+Qed.
+
+(** Specification of the pure buffer interface used by the formatters. *)
+Definition tnum_format_result (size: N) (text: String.string)
+    (result: String.string * nat) : Prop :=
+  snd result = String.length text /\
+  match size with
+  | N0 => fst result = String.EmptyString
+  | Npos _ =>
+      exists prefix suffix,
+        String.append prefix suffix = text /\
+        String.length prefix =
+          Nat.min (Nat.pred (N.to_nat size)) (String.length text) /\
+        fst result = String.append prefix (String.String Ascii.zero String.EmptyString)
+  end.
+
+Local Lemma tnum_string_prefix : forall count text,
+  (count <= String.length text)%nat ->
+  exists suffix,
+    String.append (String.substring 0 count text) suffix = text /\
+    String.length (String.substring 0 count text) = count.
+Proof.
+  induction count as [|count IH]; intros text Hlen.
+  - exists text. destruct text; split; reflexivity.
+  - destruct text as [|c text]; simpl in Hlen; [lia |].
+    destruct (IH text ltac:(lia)) as (suffix & Htext & Hcount).
+    exists suffix. simpl. rewrite Htext, Hcount. auto.
+Qed.
+
+Local Lemma tnum_format_buffer_correct : forall size text,
+  tnum_format_result size text (tnum_format_buffer size text).
+Proof.
+  intros [|size] text; unfold tnum_format_result, tnum_format_buffer;
+    cbn [fst snd]; split; [reflexivity | reflexivity | reflexivity |].
+  set (count := N.to_nat (N.min (N.pred (Npos size)) (N.of_nat (String.length text)))).
+  assert (Hcount : count = Nat.min (Nat.pred (N.to_nat (Npos size))) (String.length text)).
+  { subst count. now rewrite N2Nat.inj_min, N2Nat.inj_pred, Nat2N.id. }
+  destruct (tnum_string_prefix count text ltac:(rewrite Hcount; apply Nat.le_min_r))
+    as (suffix & Htext & Hlen).
+  exists (String.substring 0 count text), suffix. rewrite Hlen. auto.
+Qed.
+
+Import Ascii.
+
+Theorem tnum_sbin_bits_correct : forall a width,
+  String.length (tnum_sbin_bits a width) = width /\
+  (forall i, (i < width)%nat ->
+    let bit := Z.of_nat (width - S i) in
+    String.get i (tnum_sbin_bits a width) =
+      Some (if Int64.testbit (snd a) bit then "x"%char
+            else if Int64.testbit (fst a) bit then "1"%char else "0"%char)).
+Proof.
+  intros a width; induction width as [|width [Hlen Hget]].
+  - split; [reflexivity | lia].
+  - split.
+    + simpl. now rewrite Hlen.
+    + intros [|i] Hi.
+      * replace (S width - S 0)%nat with width by lia. reflexivity.
+      * replace (S width - S (S i))%nat with (width - S i)%nat by lia.
+        apply Hget. lia.
+Qed.
+
+Theorem tnum_sbin_correct : forall size a,
+  tnum_format_result size (tnum_sbin_bits a 64) (tnum_sbin size a) /\
+  snd (tnum_sbin size a) = 64%nat.
+Proof.
+  intros size a.
+  pose proof (tnum_format_buffer_correct size (tnum_sbin_bits a 64)) as Hformat.
+  split; [exact Hformat |].
+  destruct Hformat as [Hlen _]. unfold tnum_sbin. rewrite Hlen.
+  apply tnum_sbin_bits_correct.
+Qed.
+
+Theorem tnum_strn_buffer_correct : forall size a,
+  if N.leb size (Z.to_N Int.max_signed) then
+    tnum_format_result size (tnum_strn_text a) (tnum_strn size a)
+  else tnum_strn size a = (String.EmptyString, O).
+Proof.
+  intros size a. unfold tnum_strn.
+  destruct (N.leb size (Z.to_N Int.max_signed)).
+  - apply tnum_format_buffer_correct.
+  - reflexivity.
 Qed.
